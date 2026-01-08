@@ -1,0 +1,208 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: bookstack
+---
+# ===========================================
+#  Persistent Volumes (hostPath)
+# ===========================================
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: pv-mariadb
+spec:
+  capacity:
+    storage: 5Gi
+  accessModes:
+    - ReadWriteOnce
+  hostPath:
+    path: /mnt/data/mariadb
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: manual
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: pv-bookstack
+spec:
+  capacity:
+    storage: 5Gi
+  accessModes:
+    - ReadWriteOnce
+  hostPath:
+    path: /mnt/data/bookstack
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: manual
+---
+# ===========================================
+#  Persistent Volume Claims
+# ===========================================
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mariadb-pvc
+  namespace: bookstack
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi
+  storageClassName: manual
+  volumeName: pv-mariadb
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: bookstack-pvc
+  namespace: bookstack
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi
+  storageClassName: manual
+  volumeName: pv-bookstack
+---
+# ===========================================
+#  Secrets e ConfigMap
+# ===========================================
+apiVersion: v1
+kind: Secret
+metadata:
+  name: mariadb-secret
+  namespace: bookstack
+type: Opaque
+stringData:
+  MYSQL_ROOT_PASSWORD: "rootpass"
+  MYSQL_DATABASE: "bookstack"
+  MYSQL_USER: "bookstack"
+  MYSQL_PASSWORD: "bookstackpass"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: bookstack-config
+  namespace: bookstack
+data:
+  APP_URL: "http://bookstack.local"
+  DB_HOST: "mariadb"
+  DB_DATABASE: "bookstack"
+  DB_USERNAME: "bookstack"
+  DB_PASSWORD: "bookstackpass"
+  APP_KEY: "base64:wpBTf8AtW+NA5qlxbHlXBwjwqzWcX9ZE06DTBP0mB4Y="
+---
+# ===========================================
+#  Deployments e Services
+# ===========================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mariadb
+  namespace: bookstack
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mariadb
+  template:
+    metadata:
+      labels:
+        app: mariadb
+    spec:
+      containers:
+        - name: mariadb
+          image: mariadb:10.6
+          envFrom:
+            - secretRef:
+                name: mariadb-secret
+          ports:
+            - containerPort: 3306
+          volumeMounts:
+            - name: mariadb-storage
+              mountPath: /var/lib/mysql
+      volumes:
+        - name: mariadb-storage
+          persistentVolumeClaim:
+            claimName: mariadb-pvc
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mariadb
+  namespace: bookstack
+spec:
+  type: ClusterIP
+  selector:
+    app: mariadb
+  ports:
+    - port: 3306
+      targetPort: 3306
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bookstack
+  namespace: bookstack
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: bookstack
+  template:
+    metadata:
+      labels:
+        app: bookstack
+    spec:
+      containers:
+        - name: bookstack
+          image: linuxserver/bookstack:latest
+          envFrom:
+            - configMapRef:
+                name: bookstack-config
+          ports:
+            - containerPort: 80
+          volumeMounts:
+            - name: bookstack-storage
+              mountPath: /config
+      volumes:
+        - name: bookstack-storage
+          persistentVolumeClaim:
+            claimName: bookstack-pvc
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: bookstack
+  namespace: bookstack
+spec:
+  type: ClusterIP
+  selector:
+    app: bookstack
+  ports:
+    - port: 80
+      targetPort: 80
+---
+# ===========================================
+#  Ingress (para acessar via domínio)
+# ===========================================
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: bookstack-ingress
+  namespace: bookstack
+  annotations:
+    kubernetes.io/ingress.class: nginx
+spec:
+  rules:
+    - host: bookstack.local
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: bookstack
+                port:
+                  number: 80
